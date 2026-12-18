@@ -89,6 +89,9 @@ struct ParallaxConfig {
     strength: f32,
     #[serde(default = "default_glow")]
     auto_pause: bool,
+    /// Desktop widget rectangles (x, y, w, h, logical px) to leave transparent.
+    #[serde(default)]
+    holes: Vec<[f32; 4]>,
 }
 
 fn default_strength() -> f32 {
@@ -293,6 +296,10 @@ struct ParallaxUniform {
     image_size: [f32; 2],
     screen_size: [f32; 2],
     _pad: [f32; 2],
+    // widget holes as x, y, w, h in 0..1 of the output (up to 16)
+    holes: [[f32; 4]; 16],
+    // hole count, corner radius (fraction of output height), unused, unused
+    hole_params: [f32; 4],
 }
 
 #[repr(C)]
@@ -320,6 +327,8 @@ struct Uniforms {
     image_size: vec2<f32>,
     screen_size: vec2<f32>,
     _pad: vec2<f32>,
+    holes: array<vec4<f32>, 16>,
+    hole_params: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -361,8 +370,26 @@ fn depth_at(uv: vec2<f32>) -> f32 {
     return mix(0.5, textureSampleLevel(depth_tex, samp, uv, 0.0).r, u.has_depth);
 }
 
+fn in_hole(p: vec2<f32>) -> bool {
+    let count = u32(u.hole_params.x);
+    let radius = u.hole_params.y;
+    for (var i = 0u; i < 16u; i += 1u) {
+        if (i >= count) { break; }
+        let r = u.holes[i];
+        // Rounded rectangle test in height-proportional units.
+        let hs = vec2<f32>(r.z * 0.5 * u.aspect, r.w * 0.5);
+        let c = vec2<f32>((r.x + r.z * 0.5) * u.aspect, r.y + r.w * 0.5);
+        let rad = min(radius, min(hs.x, hs.y));
+        let q = abs(vec2<f32>(p.x * u.aspect, p.y) - c) - hs + vec2<f32>(rad);
+        let dist = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - rad;
+        if (dist <= 0.0) { return true; }
+    }
+    return false;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    if (in_hole(in.uv)) { return vec4<f32>(0.0); }
     let center = vec2<f32>(0.5);
     let base = (cover_uv(in.uv, u.aspect, u.image_size) - center) / u.zoom + center;
     let coverage = (cover_uv(vec2<f32>(1.0), u.aspect, u.image_size) - center) * 2.0;
@@ -644,6 +671,7 @@ struct EffectSurface {
     last_drawn: Instant,
     image_size: (f32, f32),
     strength: f32,
+    holes: Vec<[f32; 4]>,
     has_depth: bool,
     color1: [f32; 4],
     color2: [f32; 4],
@@ -829,7 +857,7 @@ fn run(
                 RenderSurface::Window(window)
             } else {
                 let layer = app.layer_shell.as_ref().unwrap().create_layer_surface(
-                    &qh, surface, Layer::Bottom, Some("aura-parallax"), Some(&output));
+                    &qh, surface, parallax_layer(), Some("aura-parallax"), Some(&output));
                 layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
                 layer.set_keyboard_interactivity(KeyboardInteractivity::None);
                 layer.set_exclusive_zone(-1);
@@ -860,6 +888,7 @@ fn run(
                 depth,
                 image_size: (image_width as f32, image_height as f32),
                 strength: parallax.strength,
+                holes: parallax.holes.iter().copied().take(16).collect(),
                 color1: [0.0; 4],
                 color2: [0.0; 4],
                 halo: [0.0; 4],
@@ -912,6 +941,7 @@ fn run(
                 depth: None,
                 image_size: (1.0, 1.0),
                 strength: 0.0,
+                holes: Vec::new(),
                 color1: srgb(spectrum.color1),
                 color2: srgb(spectrum.color2),
                 halo: srgb(spectrum.halo),
@@ -988,7 +1018,7 @@ fn run(
             .copied()
             .find(wgpu::TextureFormat::is_srgb)
             .unwrap_or(caps.formats[0]);
-        let alpha_mode = if pending.kind == Kind::Spectrum {
+        let alpha_mode = if pending.kind == Kind::Spectrum || !pending.holes.is_empty() {
             caps.alpha_modes
                 .iter()
                 .copied()
@@ -1213,6 +1243,7 @@ struct PendingSurface {
     depth: Option<(u32, u32, Vec<u8>)>,
     image_size: (f32, f32),
     strength: f32,
+    holes: Vec<[f32; 4]>,
     color1: [f32; 4],
     color2: [f32; 4],
     halo: [f32; 4],
@@ -1431,6 +1462,7 @@ fn create_effect_surface(
         last_drawn: Instant::now(),
         image_size: pending.image_size,
         strength: pending.strength,
+        holes: pending.holes.clone(),
         has_depth: pending.depth.is_some(),
         color1: pending.color1,
         color2: pending.color2,
@@ -1845,6 +1877,26 @@ fn draw_surface(gpu: &Gpu, surface: &mut EffectSurface, levels: &[f32], elapsed:
                     surface.size.1.saturating_mul(surface.scale) as f32,
                 ],
                 _pad: [0.0; 2],
+                holes: {
+                    let mut holes = [[0.0f32; 4]; 16];
+                    let (w, h) = (surface.size.0.max(1) as f32, surface.size.1.max(1) as f32);
+                    if surface.alpha_mode != wgpu::CompositeAlphaMode::Opaque {
+                        for (slot, rect) in holes.iter_mut().zip(&surface.holes) {
+                            *slot = [rect[0] / w, rect[1] / h, rect[2] / w, rect[3] / h];
+                        }
+                    }
+                    holes
+                },
+                hole_params: [
+                    if surface.alpha_mode != wgpu::CompositeAlphaMode::Opaque {
+                        surface.holes.len().min(16) as f32
+                    } else {
+                        0.0
+                    },
+                    14.0 / surface.size.1.max(1) as f32,
+                    0.0,
+                    0.0,
+                ],
             };
             gpu.queue
                 .write_buffer(&surface.uniform, 0, bytemuck::bytes_of(&uniform));
@@ -2388,6 +2440,15 @@ mod tests {
 
     #[test]
     fn parallax_uniform_matches_shader_layout() {
-        assert_eq!(std::mem::size_of::<ParallaxUniform>(), 48);
+        assert_eq!(std::mem::size_of::<ParallaxUniform>(), 48 + 16 * 16 + 16);
+    }
+}
+
+/// Layer the parallax surface lives on. "background" puts it in the same layer
+/// as the Plasma desktop so the desktop (and its widgets) can be stacked above.
+fn parallax_layer() -> Layer {
+    match std::env::var("AURA_PARALLAX_LAYER").as_deref() {
+        Ok("background") => Layer::Background,
+        _ => Layer::Bottom,
     }
 }

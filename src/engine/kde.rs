@@ -361,7 +361,7 @@ fn wait_for_plasmashell() {
 /// Plasma numbers its screens in its own (Qt) order, which is not the order the
 /// compositor lists outputs in, so a screen is matched by where it sits on the
 /// desktop instead of by position in a list.
-fn screen_position_for_output(output: &str) -> Option<(i32, i32)> {
+pub(crate) fn screen_position_for_output(output: &str) -> Option<(i32, i32)> {
     if output == "*" || output.is_empty() {
         return None;
     }
@@ -375,7 +375,7 @@ fn screen_position_for_output(output: &str) -> Option<(i32, i32)> {
 
 /// Desktop position of an output as KScreen reports it (the same coordinates
 /// Plasma's `screenGeometry` uses).
-fn kscreen_position(output: &str) -> Option<(i32, i32)> {
+pub(crate) fn kscreen_position(output: &str) -> Option<(i32, i32)> {
     let result = std::process::Command::new("kscreen-doctor").arg("-j").output().ok()?;
     if !result.status.success() {
         return None;
@@ -401,6 +401,54 @@ fn target_guard(output: &str) -> String {
         ),
         None => String::new(),
     }
+}
+
+const WIDGET_SCRIPT: &str = "var out=[]; desktops().forEach(function(d){ var g=screenGeometry(d.screen); d.widgetIds.forEach(function(id){ var w=d.widgetById(id); var r=w.geometry; out.push(g.left+','+g.top+','+Math.round(r.x)+','+Math.round(r.y)+','+Math.round(r.width)+','+Math.round(r.height)+','+w.type); }); }); print(out.join(';'));";
+
+/// Parses the widget script's output: `screenLeft,screenTop,x,y,w,h,type;...`.
+/// Coordinates of the rectangle are relative to its screen.
+fn parse_widget_rects(text: &str) -> Vec<((i32, i32), [f32; 4])> {
+    text.trim()
+        .split(';')
+        .filter_map(|entry| {
+            let parts: Vec<&str> = entry.split(',').collect();
+            if parts.len() < 6 {
+                return None;
+            }
+            let number = |i: usize| parts[i].trim().parse::<f32>().ok();
+            let (w, h) = (number(4)?, number(5)?);
+            if w < 1.0 || h < 1.0 {
+                return None;
+            }
+            Some(((number(0)? as i32, number(1)? as i32), [number(2)?, number(3)?, w, h]))
+        })
+        .collect()
+}
+
+/// Rectangles of the widgets on Plasma's desktop, per screen position. Asking
+/// Plasma costs a D-Bus round trip, so the answer is reused for a few seconds.
+pub fn desktop_widget_rects() -> Vec<((i32, i32), [f32; 4])> {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(Instant, Vec<((i32, i32), [f32; 4])>)>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((at, rects)) = cache.as_ref() {
+        if at.elapsed() < Duration::from_secs(8) {
+            return rects.clone();
+        }
+    }
+    let rects = plasma_command()
+        .and_then(|command| {
+            Command::new(command)
+                .args([PLASMA_SERVICE, PLASMA_PATH, &format!("{}.evaluateScript", PLASMA_INTERFACE), WIDGET_SCRIPT])
+                .stdin(Stdio::null())
+                .output()
+                .ok()
+        })
+        .filter(|out| out.status.success())
+        .map(|out| parse_widget_rects(&String::from_utf8_lossy(&out.stdout)))
+        .unwrap_or_default();
+    *cache = Some((Instant::now(), rects.clone()));
+    rects
 }
 
 fn desktop_loop(output: &str, body: &str) -> String {
@@ -541,6 +589,15 @@ mod tests {
         assert_eq!(video_fill_mode("fill"), 2);
         assert_eq!(video_fill_mode("fit"), 1);
         assert_eq!(video_fill_mode("stretch"), 0);
+    }
+
+    #[test]
+    fn widget_rects_parse_and_skip_junk() {
+        let text = "2560,0,2697,553,237,221,org.kde.plasma.systemmonitor;0,0,41,153,349,301,org.kde.plasma.weather;bad;0,0,1,1,0,5,x";
+        let rects = parse_widget_rects(text);
+        assert_eq!(rects.len(), 2);
+        assert_eq!(rects[0], ((2560, 0), [2697.0, 553.0, 237.0, 221.0]));
+        assert_eq!(rects[1], ((0, 0), [41.0, 153.0, 349.0, 301.0]));
     }
 
     #[test]

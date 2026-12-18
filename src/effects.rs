@@ -56,6 +56,10 @@ struct Parallax {
     depth: String,
     strength: f32,
     auto_pause: bool,
+    /// Desktop widget rectangles (x, y, w, h in logical px on this output)
+    /// the image must leave clear so the widgets show through.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    holes: Vec<[f32; 4]>,
 }
 
 #[derive(Serialize)]
@@ -162,6 +166,7 @@ impl EffectsManager {
                     depth: depth.to_string_lossy().into_owned(),
                     strength: config.parallax_strength.clamp(0.1, 1.0),
                     auto_pause: config.parallax_auto_pause,
+                    holes: widget_holes(&output.name),
                 })
             } else {
                 None
@@ -876,4 +881,21 @@ mod tests {
             assert_eq!(hsl_to_rgb(hue, saturation, lightness), rgb);
         }
     }
+}
+
+/// Widgets of the Plasma desktop on `output`, so the parallax image can leave
+/// them uncovered. Only Plasma has such widgets.
+fn widget_holes(output: &str) -> Vec<[f32; 4]> {
+    if crate::engine::DesktopEnvironment::detect() != crate::engine::DesktopEnvironment::Kde {
+        return Vec::new();
+    }
+    let Some(position) = crate::engine::kde::screen_position_for_output(output) else {
+        return Vec::new();
+    };
+    crate::engine::kde::desktop_widget_rects()
+        .into_iter()
+        .filter(|(screen, _)| *screen == position)
+        .map(|(_, rect)| rect)
+        .take(16)
+        .collect()
 }
