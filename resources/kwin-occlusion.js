@@ -27,7 +27,10 @@ function publish() {
     const coverage = {};
     const rectangles = {};
     for (const output of workspace.screens) rectangles[output.name] = [];
-    for (const window of workspace.stackingOrder) {
+    // "Show Desktop" hides every window without minimizing it, so the desktop
+    // is fully visible: report nothing covering it.
+    const showingDesktop = workspace.showingDesktop === true;
+    for (const window of showingDesktop ? [] : workspace.stackingOrder) {
         if (!window.normalWindow || window.minimized ||
             window.hidden || !window.output) continue;
         // Aura's own library and switcher should not pause the wallpaper
@@ -77,6 +80,7 @@ for (const window of workspace.stackingOrder) watch(window);
 workspace.windowAdded.connect(window => { watch(window); publish(); });
 workspace.windowRemoved.connect(publish);
 workspace.currentDesktopChanged.connect(publish);
+if (workspace.showingDesktopChanged) workspace.showingDesktopChanged.connect(publish);
 workspace.currentActivityChanged.connect(publish);
 workspace.screensChanged.connect(publish);
 // Some KWin removal/visibility signals run before stackingOrder settles.
