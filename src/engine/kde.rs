@@ -358,18 +358,24 @@ fn wait_for_plasmashell() {
     READY.store(true, Ordering::Relaxed);
 }
 
-fn screen_index_for_output(output: &str) -> Option<usize> {
+/// Plasma numbers its screens in its own (Qt) order, which is not the order the
+/// compositor lists outputs in, so a screen is matched by where it sits on the
+/// desktop instead of by position in a list.
+fn screen_position_for_output(output: &str) -> Option<(i32, i32)> {
     if output == "*" || output.is_empty() {
         return None;
     }
     crate::engine::detect_outputs()
         .iter()
-        .position(|monitor| monitor.name == output)
+        .find(|monitor| monitor.name == output)
+        .map(|monitor| (monitor.x, monitor.y))
 }
 
 fn target_guard(output: &str) -> String {
-    match screen_index_for_output(output) {
-        Some(index) => format!("if (all[i].screen !== {}) continue;", index),
+    match screen_position_for_output(output) {
+        Some((x, y)) => format!(
+            "{{ var g = screenGeometry(all[i].screen); if (g.left !== {x} || g.top !== {y}) continue; }}"
+        ),
         None => String::new(),
     }
 }

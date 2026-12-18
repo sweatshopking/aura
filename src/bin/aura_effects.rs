@@ -829,7 +829,7 @@ fn run(
                 RenderSurface::Window(window)
             } else {
                 let layer = app.layer_shell.as_ref().unwrap().create_layer_surface(
-                    &qh, surface, Layer::Bottom, Some("aura-parallax"), Some(&output));
+                    &qh, surface, Layer::Background, Some("aura-parallax"), Some(&output));
                 layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
                 layer.set_keyboard_interactivity(KeyboardInteractivity::None);
                 layer.set_exclusive_zone(-1);
