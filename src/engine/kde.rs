@@ -365,10 +365,33 @@ fn screen_position_for_output(output: &str) -> Option<(i32, i32)> {
     if output == "*" || output.is_empty() {
         return None;
     }
-    crate::engine::detect_outputs()
-        .iter()
-        .find(|monitor| monitor.name == output)
-        .map(|monitor| (monitor.x, monitor.y))
+    kscreen_position(output).or_else(|| {
+        crate::engine::detect_outputs()
+            .iter()
+            .find(|monitor| monitor.name == output)
+            .map(|monitor| (monitor.x, monitor.y))
+    })
+}
+
+/// Desktop position of an output as KScreen reports it (the same coordinates
+/// Plasma's `screenGeometry` uses).
+fn kscreen_position(output: &str) -> Option<(i32, i32)> {
+    let result = std::process::Command::new("kscreen-doctor").arg("-j").output().ok()?;
+    if !result.status.success() {
+        return None;
+    }
+    position_from_kscreen_json(&result.stdout, output)
+}
+
+fn position_from_kscreen_json(json: &[u8], output: &str) -> Option<(i32, i32)> {
+    let value: serde_json::Value = serde_json::from_slice(json).ok()?;
+    value.get("outputs")?.as_array()?.iter().find_map(|entry| {
+        if entry.get("name")?.as_str()? != output {
+            return None;
+        }
+        let pos = entry.get("pos")?;
+        Some((pos.get("x")?.as_i64()? as i32, pos.get("y")?.as_i64()? as i32))
+    })
 }
 
 fn target_guard(output: &str) -> String {
@@ -518,6 +541,14 @@ mod tests {
         assert_eq!(video_fill_mode("fill"), 2);
         assert_eq!(video_fill_mode("fit"), 1);
         assert_eq!(video_fill_mode("stretch"), 0);
+    }
+
+    #[test]
+    fn kscreen_json_gives_each_output_its_own_position() {
+        let json = br#"{"outputs":[{"name":"DP-3","pos":{"x":0,"y":0}},{"name":"DP-1","pos":{"x":2560,"y":0}}]}"#;
+        assert_eq!(position_from_kscreen_json(json, "DP-1"), Some((2560, 0)));
+        assert_eq!(position_from_kscreen_json(json, "DP-3"), Some((0, 0)));
+        assert_eq!(position_from_kscreen_json(json, "HDMI-1"), None);
     }
 
     #[test]
