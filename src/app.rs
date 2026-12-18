@@ -1518,6 +1518,13 @@ impl AuraApp {
         if self.needs_occlusion_watcher() {
             crate::toplevels::start();
         }
+        // While a game runs, the effects renderer (parallax/spectrum) has no
+        // reason to hold the GPU: quit it, and let the next sync start it again.
+        if self.config.smart_pause && self.is_paused_by_smart {
+            self.effects_manager.stop();
+            self.effects_renderer_status = self.effects_manager.status();
+            return;
+        }
         let snapshot = crate::toplevels::snapshot()
             .filter(|snapshot| snapshot.available && crate::toplevels::watcher_alive());
         self.effects_parallax_paused_outputs = parallax_paused_outputs(
@@ -7183,6 +7190,9 @@ impl cosmic::Application for AuraApp {
                     self.pause_for_auto_reason(status);
                 } else {
                     self.try_resume_after_auto_reason(self.language.status_game_resumed());
+                }
+                if changed {
+                    return self.sync_effects();
                 }
             }
 
