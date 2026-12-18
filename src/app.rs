@@ -331,6 +331,7 @@ pub enum Message {
         result: Result<PathBuf, String>,
     },
     ToggleRotation(bool),
+    SetRotationPerMonitor(bool),
     ToggleRotationOnlyFavorites(bool),
     SelectRotationMediaFilter(RotationMediaFilter),
     StartFavoritesRotation,
@@ -4021,6 +4022,12 @@ impl cosmic::Application for AuraApp {
                         return self.sync_effects();
                     }
                 }
+            }
+
+            Message::SetRotationPerMonitor(on) => {
+                self.config.rotation_per_monitor = on;
+                let _ = self.config.save();
+                return self.set_status(self.language.status_rotation_per_monitor(on));
             }
 
             Message::ToggleRotation(active) => {
