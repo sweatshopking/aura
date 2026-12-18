@@ -2715,7 +2715,23 @@ impl cosmic::Application for AuraApp {
             && initial_gnome_pauses.values().all(|paused| *paused);
         if !has_initial_action {
             if startup_backend.uses_desktop_shell_on(startup_desktop) {
-                for (out, path) in &config.wallpapers {
+                // Re-applying the shared "*" entry would wipe every per-screen
+                // choice (and the order of a map is random), so with known
+                // monitors replay each one's own effective wallpaper instead.
+                let replay: Vec<(String, String)> = if outputs_are_unknown(&outputs) {
+                    config.wallpapers.iter().map(|(o, p)| (o.clone(), p.clone())).collect()
+                } else {
+                    outputs
+                        .iter()
+                        .filter(|monitor| monitor.name != "*")
+                        .filter_map(|monitor| {
+                            config
+                                .wallpaper_for(&monitor.name)
+                                .map(|path| (monitor.name.clone(), path.to_string()))
+                        })
+                        .collect()
+                };
+                for (out, path) in &replay {
                     if std::path::Path::new(path).exists() {
                         let desired_scaling = config.scaling.get(out)
                             .map(String::as_str).unwrap_or("fill");
