@@ -224,6 +224,20 @@ struct ScriptLease {
 }
 
 async fn start_script(connection: &Connection, owner: &str, id: i32) -> Result<()> {
+    let ran = run_script(connection, owner, id).await;
+    // KWin reuses script numbers: after scripts were unloaded and loaded, /Scripting/Script<id> can be an older,
+    // dead object, so run() "succeeds" and the new script never starts (the cursor then times out and parallax
+    // stays centered). Scripting.start() runs every loaded script that is not running yet: ours included.
+    let started = connection
+        .call_method(Some(owner), SCRIPTING_PATH, Some(SCRIPTING_INTERFACE), "start", &())
+        .await;
+    match (ran, started) {
+        (Ok(()), _) | (Err(_), Ok(_)) => Ok(()),
+        (Err(error), Err(_)) => Err(error),
+    }
+}
+
+async fn run_script(connection: &Connection, owner: &str, id: i32) -> Result<()> {
     let modern = format!("/Scripting/Script{id}");
     let legacy = format!("/{id}");
     for (index, path) in [modern, legacy].iter().enumerate() {
